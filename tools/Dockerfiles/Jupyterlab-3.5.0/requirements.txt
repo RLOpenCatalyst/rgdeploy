@@ -3,7 +3,7 @@ pandas
 scikit-learn
 matplotlib
 seaborn
-jupyterlab==3.6.8
+jupyterlab==4.5.11
 tensorflow==2.12.*
 torch
 torchvision
