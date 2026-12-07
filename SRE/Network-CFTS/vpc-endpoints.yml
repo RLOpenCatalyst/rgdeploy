@@ -1,531 +1,368 @@
-AWSTemplateFormatVersion: 2010-09-09
+AWSTemplateFormatVersion: '2010-09-09'
 
-Description: This stack provisions resources necessary to use this AWS account with RG.
+Description: >
+  Creates only the VPC endpoints used by Research Gateway with TRE enabled.
+  The VPC, route tables, workspace subnet, and endpoint security group must
+  already exist and are supplied as parameters.
 
 Parameters:
-  EnableTRE:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID of the existing VPC.
+
+  PublicRouteTableId:
     Type: String
-    AllowedValues: [true, false]
-    Description: Onboard this account to support Trusted Research Environment
+    Description: ID of the existing route table used by non-TRE/public subnets.
 
-  EnableFlowLogs:
+  PrivateWorkspaceRouteTableId:
     Type: String
-    AllowedValues: [true, false]
-    Description: Enable flow logs on VPCs and Subnets created on this account
+    Description: ID of the existing private workspace route table.
 
-  Namespace:
+  WorkspaceSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID of the existing private TRE workspace subnet for interface endpoints.
+
+  InterfaceEndpointSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: >
+      Existing security group to attach to interface endpoints.
+      It must allow inbound TCP 443 from clients/workspaces.
+
+  # ---- NEW PARAMETER ----
+  BootstrapBucketName:
     Type: String
-    Description: An environment name that will be prefixed to resource names
-
-  VpcCidr:
-    Description: Please enter the IP range (CIDR notation) for this VPC
-    Type: String
-    Default: 10.0.0.0/16
-
-  PublicSubnetCidr1:
-    Description: Please enter the IP range (CIDR notation) for the public subnet 1.
-    Type: String
-    Default: 10.0.0.0/19
-
-  PublicSubnetCidr2:
-    Description: Please enter the IP range (CIDR notation) for the public subnet 1.
-    Type: String
-    Default: 10.0.32.0/19
-
-  #------------TRE Parameters Below-------
-  WorkspaceSubnetCidr:
-    Description: Please enter the IP range (CIDR notation) for the Workspace subnet. This value is only used if TRE is enabled.
-    Type: String
-    Default: 10.0.64.0/19
-
-
-Metadata:
-  AWS::CloudFormation::Interface:
-    ParameterGroups:
-      - Label:
-          default: Shared Configuration
-        Parameters:
-          - Namespace
-      - Label:
-          default: Deployment Configuration
-        Parameters:
-          - VpcCidr
-          - PublicSubnetCidr1
-          - PublicSubnetCidr2
-
-# Resources linked to TRE conditions are evaluated further prior to getting sent to CloudFormation
-Conditions:
-  isTREEnabled: !Equals
-    - !Ref EnableTRE
-    - true
-  isTREDisabled: !Not [Condition: isTREEnabled]
-  enableFlowLogs: !Equals [!Ref EnableFlowLogs, true]
-  enableFlowLogsNonTRE: !And [Condition: isTREDisabled, Condition: enableFlowLogs]
-  enableFlowLogsWithTRE: !And [Condition: isTREEnabled, Condition: enableFlowLogs]
+    Description: >
+      Name of the bootstrap S3 bucket (e.g. tre-single-cft) that contains
+      bootstrap scripts and binaries. Can be in a different AWS account.
+    Default: tre-single-cft
 
 Resources:
-  # VPC for launching resources into
-  # Just one AZ as we're aiming for transient low-cost clusters rather than HA
-  VPC:
-    Type: AWS::EC2::VPC
-    Properties:
-      CidrBlock: !Ref VpcCidr
-      EnableDnsSupport: true
-      EnableDnsHostnames: true
-      Tags:
-        - Key: Name
-          Value: !Sub ${Namespace} vpc
 
-  FlowLogVPC:
-    Type: AWS::EC2::FlowLog
-    Condition: enableFlowLogs
-    Properties:
-      ResourceId: !Ref VPC
-      ResourceType: VPC
-      TrafficType: ACCEPT
-      LogGroupName: !Ref FlowLogCloudwatchGroup
-      LogFormat: '${version} ${vpc-id} ${subnet-id} ${instance-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${type} ${pkt-srcaddr} ${pkt-dstaddr}'
-      Tags:
-        - Key: Name
-          Value: FlowLogForVPC
-        - Key: Purpose
-          Value: AcceptTraffic
+  # --------------------------------------------------
+  # S3 Gateway Endpoint - TRE
+  # --------------------------------------------------
 
-  InternetGateway:
-    Type: AWS::EC2::InternetGateway
+  S3TREEndpoint:
+    Type: AWS::EC2::VPCEndpoint
     Properties:
-      Tags:
-        - Key: Name
-          Value: !Sub ${Namespace} igw
-
-  InternetGatewayAttachment:
-    Type: AWS::EC2::VPCGatewayAttachment
-    Properties:
-      InternetGatewayId: !Ref InternetGateway
-      VpcId: !Ref VPC
-
-  PublicSubnet1:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      AvailabilityZone: !Select [0, !GetAZs '']
-      CidrBlock: !Ref PublicSubnetCidr1
-      MapPublicIpOnLaunch: true
-      Tags:
-        - Key: Name
-          Value: !Sub ${Namespace} public subnet 1
-
-  PublicSubnet2:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref VPC
-      AvailabilityZone: !Select [1, !GetAZs '']
-      CidrBlock: !Ref PublicSubnetCidr2
-      MapPublicIpOnLaunch: true
-      Tags:
-        - Key: Name
-          Value: !Sub ${Namespace} public subnet 2
-
-  FlowLogPublicSubnet1:
-    Type: AWS::EC2::FlowLog
-    Condition: enableFlowLogsNonTRE
-    Properties:
-      ResourceId: !Ref PublicSubnet1
-      ResourceType: Subnet
-      TrafficType: ACCEPT
-      LogGroupName: !Ref FlowLogCloudwatchGroup
-      LogFormat: '${version} ${vpc-id} ${subnet-id} ${instance-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${type} ${pkt-srcaddr} ${pkt-dstaddr}'
-      Tags:
-        - Key: Name
-          Value: FlowLogForPublicSubnet1
-        - Key: Purpose
-          Value: AcceptTraffic
-  
-  FlowLogPublicSubnet1:
-    Type: AWS::EC2::FlowLog
-    Condition: enableFlowLogsNonTRE
-    Properties:
-      ResourceId: !Ref PublicSubnet2
-      ResourceType: Subnet
-      TrafficType: ACCEPT
-      LogGroupName: !Ref FlowLogCloudwatchGroup
-      LogFormat: '${version} ${vpc-id} ${subnet-id} ${instance-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${type} ${pkt-srcaddr} ${pkt-dstaddr}'
-      Tags:
-        - Key: Name
-          Value: FlowLogForPublicSubnet2
-        - Key: Purpose
-          Value: AcceptTraffic
-
-  PublicRouteTable:
-    Type: AWS::EC2::RouteTable
-    Properties:
-      VpcId: !Ref VPC
-      Tags:
-        - Key: Name
-          Value: !Sub ${Namespace} public routes
-
-  DefaultPublicRoute:
-    Type: AWS::EC2::Route
-    DependsOn: InternetGatewayAttachment
-    Properties:
-      RouteTableId: !Ref PublicRouteTable
-      DestinationCidrBlock: 0.0.0.0/0
-      GatewayId: !Ref InternetGateway
-
-  PublicSubnet1RouteTableAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties:
-      RouteTableId: !Ref PublicRouteTable
-      SubnetId: !Ref PublicSubnet1
-  
-  PublicSubnet2RouteTableAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties:
-      RouteTableId: !Ref PublicRouteTable
-      SubnetId: !Ref PublicSubnet2
-
-  EncryptionKey:
-    Type: AWS::KMS::Key
-    Properties:
-      Description: 'This is the key used to secure resources in this account'
-      EnableKeyRotation: True
-      KeyPolicy:
+      PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: Allow root access
-            Effect: 'Allow'
-            Principal:
-              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+
+          # ---- Statement 1 ----
+          # All S3 data-plane actions on buckets owned by THIS workspace account.
+          # Covers: study buckets, egress store, ingress upload bucket,
+          #         CFN template bucket, SSM, CloudWatch Logs, and any other
+          #         same-account S3 usage.
+          # AWS::AccountId is resolved by CloudFormation at deploy time — never hardcoded.
+          - Sid: AllowSameAccountS3
+            Effect: Allow
+            Principal: '*'
             Action:
-              - 'kms:*'
-            Resource: '*'
-          - Sid: Allow use of the key by this account
-            Effect: 'Allow'
-            Principal:
-              AWS: '*'
-            Action:
-              - 'kms:DescribeKey'
-              - 'kms:Encrypt'
-              - 'kms:Decrypt'
-              - 'kms:ReEncrypt*'
-              - 'kms:GenerateDataKey'
-              - 'kms:GenerateDataKeyWithoutPlaintext'
-              - 'kms:CreateGrant'
-              - 'kms:RevokeGrant'
+              - s3:GetObject
+              - s3:GetObjectTagging
+              - s3:GetObjectTorrent
+              - s3:GetObjectVersion
+              - s3:GetObjectVersionTagging
+              - s3:GetObjectVersionTorrent
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+              - s3:PutObject
+              - s3:PutObjectAcl
+              - s3:PutObjectTagging
+              - s3:PutObjectVersionTagging
+              - s3:DeleteObject
+              - s3:DeleteObjectTagging
+              - s3:DeleteObjectVersion
+              - s3:DeleteObjectVersionTagging
+              - s3:ListBucket
+              - s3:ListBucketVersions
+              - s3:GetBucketLocation
+              - s3:GetBucketVersioning
+              - s3:GetEncryptionConfiguration
             Resource: '*'
             Condition:
               StringEquals:
-                kms:CallerAccount: !Ref 'AWS::AccountId'
+                aws:ResourceAccount: !Sub '${AWS::AccountId}'
 
-  EncryptionKeyAlias:
-    Type: AWS::KMS::Alias
-    Properties:
-      AliasName: !Join ['', ['alias/', Ref: Namespace, '-encryption-key']]
-      TargetKeyId: !Ref EncryptionKey
-
-  FlowLogCloudwatchGroup:
-    Type: 'AWS::Logs::LogGroup'
-    DeletionPolicy: Retain
-    Properties:
-      LogGroupName: !Join ['', [Ref: Namespace, '-flow-logger']]
-      RetentionInDays: 30
-
-  #------------TRE Resources Below-------
-  PrivateWorkspaceSubnet:
-    Type: AWS::EC2::Subnet
-    Condition: isTREEnabled
-    Properties:
-      VpcId: !Ref VPC
-      AvailabilityZone: !Select [0, !GetAZs '']
-      CidrBlock: !Ref WorkspaceSubnetCidr
-      MapPublicIpOnLaunch: false
-      Tags:
-        - Key: Name
-          Value: Private Workspace Subnet
-
-  FlowLogPrivateWorkspaceSubnet:
-    Type: AWS::EC2::FlowLog
-    Condition: enableFlowLogsWithTRE
-    Properties:
-      ResourceId: !Ref PrivateWorkspaceSubnet
-      ResourceType: Subnet
-      TrafficType: ACCEPT
-      LogGroupName: PrivateWorkspaceSubnetLogGroup
-      LogFormat: '${version} ${vpc-id} ${subnet-id} ${instance-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${type} ${pkt-srcaddr} ${pkt-dstaddr}'
-      Tags:
-        - Key: Name
-          Value: FlowLogForPrivateWorkspaceSubnet
-        - Key: Purpose
-          Value: AcceptTraffic
-
-  PrivateWorkspaceRouteTable:
-    Type: 'AWS::EC2::RouteTable'
-    Condition: isTREEnabled
-    Properties:
-      VpcId: !Ref VPC
-
-  WorkspaceSubnetAssociationRouteTable:
-    Type: 'AWS::EC2::SubnetRouteTableAssociation'
-    Condition: isTREEnabled
-    Properties:
-      SubnetId: !Ref PrivateWorkspaceSubnet
-      RouteTableId: !Ref PrivateWorkspaceRouteTable
-
-  # https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-vpcendpoint.html
-  S3Endpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
-    Condition: isTREEnabled
-    Properties:
-      PolicyDocument:
-        Version: 2012-10-17
-        Statement:
-          - Effect: Allow
+          # ---- Statement 2 ----
+          # Bootstrap bucket (tre-single-cft) is owned by a DIFFERENT account.
+          # Allow read-only access so bootstrap.sh can download scripts and
+          # binaries (including amazon-efs-utils RPM) during workspace provisioning.
+          - Sid: AllowBootstrapBucket
+            Effect: Allow
             Principal: '*'
             Action:
-              - 's3:GetObject'
-              - 's3:GetObjectTagging'
-              - 's3:GetObjectTorrent'
-              - 's3:GetObjectVersion'
-              - 's3:GetObjectVersionTagging'
-              - 's3:GetObjectVersionTorrent'
-              - 's3:AbortMultipartUpload'
-              - 's3:ListMultipartUploadParts'
-              - 's3:PutObject'
-              - 's3:PutObjectAcl'
-              - 's3:PutObjectTagging'
-              - 's3:PutObjectVersionTagging'
-              - 's3:DeleteObject'
-              - 's3:DeleteObjectTagging'
-              - 's3:DeleteObjectVersion'
-              - 's3:DeleteObjectVersionTagging'
-              - 's3:ListBucket' # Required in get_bootstrap.sh when running `aws s3 sync`
+              - s3:GetObject
+              - s3:ListBucket
             Resource:
-              - '*'
+              - !Sub 'arn:aws:s3:::${BootstrapBucketName}'
+              - !Sub 'arn:aws:s3:::${BootstrapBucketName}/*'
+
+
+          # ---- Statement 3 ----
+          # Amazon Linux 2023 package repository bucket (owned by AWS, not your account).
+          # Required so that `dnf install` works on AL2023 instances without internet.
+          # The bucket name is region-specific: al2023-repos-<region>-<hash>
+          - Sid: AllowAL2023RepoBucket
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+              - s3:ListBucket
+            Resource:
+              - 'arn:aws:s3:::al2023-repos-us-east-2-de612dc2'
+              - 'arn:aws:s3:::al2023-repos-us-east-2-de612dc2/*'
+
       RouteTableIds:
-        - !Ref PrivateWorkspaceRouteTable
+        - !Ref PrivateWorkspaceRouteTableId
       VpcEndpointType: Gateway
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
+
+  # --------------------------------------------------
+  # S3 Gateway Endpoint - Non-TRE
+  # --------------------------------------------------
 
   S3NonTREEndpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       PolicyDocument:
-        Version: 2012-10-17
+        Version: '2012-10-17'
         Statement:
-          - Effect: Allow
+
+          # ---- Statement 1 ----
+          # All S3 actions on same workspace-account buckets.
+          - Sid: AllowSameAccountS3
+            Effect: Allow
             Principal: '*'
             Action:
-              - 's3:GetObject'
-              - 's3:GetObjectTagging'
-              - 's3:GetObjectTorrent'
-              - 's3:GetObjectVersion'
-              - 's3:GetObjectVersionTagging'
-              - 's3:GetObjectVersionTorrent'
-              - 's3:AbortMultipartUpload'
-              - 's3:ListMultipartUploadParts'
-              - 's3:PutObject'
-              - 's3:PutObjectAcl'
-              - 's3:PutObjectTagging'
-              - 's3:PutObjectVersionTagging'
-              - 's3:DeleteObject'
-              - 's3:DeleteObjectTagging'
-              - 's3:DeleteObjectVersion'
-              - 's3:DeleteObjectVersionTagging'
-              - 's3:ListBucket' # Required in get_bootstrap.sh when running `aws s3 sync`
+              - s3:GetObject
+              - s3:GetObjectTagging
+              - s3:GetObjectTorrent
+              - s3:GetObjectVersion
+              - s3:GetObjectVersionTagging
+              - s3:GetObjectVersionTorrent
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+              - s3:PutObject
+              - s3:PutObjectAcl
+              - s3:PutObjectTagging
+              - s3:PutObjectVersionTagging
+              - s3:DeleteObject
+              - s3:DeleteObjectTagging
+              - s3:DeleteObjectVersion
+              - s3:DeleteObjectVersionTagging
+              - s3:ListBucket
+              - s3:ListBucketVersions
+              - s3:GetBucketLocation
+              - s3:GetBucketVersioning
+              - s3:GetEncryptionConfiguration
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:ResourceAccount: !Sub '${AWS::AccountId}'
+
+          # ---- Statement 2 ----
+          # Bootstrap bucket in separate account — read-only for provisioning.
+          - Sid: AllowBootstrapBucket
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+              - s3:ListBucket
             Resource:
-              - '*'
+              - !Sub 'arn:aws:s3:::${BootstrapBucketName}'
+              - !Sub 'arn:aws:s3:::${BootstrapBucketName}/*'
+
+          # ---- Statement 3 ----
+          # AL2023 repo bucket - same reason as TRE endpoint above.
+          - Sid: AllowAL2023RepoBucket
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+              - s3:ListBucket
+            Resource:
+              - 'arn:aws:s3:::al2023-repos-us-east-2-de612dc2'
+              - 'arn:aws:s3:::al2023-repos-us-east-2-de612dc2/*'
+
       RouteTableIds:
-        - !Ref PublicRouteTable
+        - !Ref PublicRouteTableId
       VpcEndpointType: Gateway
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
 
-  KMSEndpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
-    Condition: isTREEnabled
+  # --------------------------------------------------
+  # S3 Files Interface Endpoint
+  # --------------------------------------------------
+
+  S3FilesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       SubnetIds:
-        - !Ref PrivateWorkspaceSubnet
+        - !Ref WorkspaceSubnetId
+      PrivateDnsEnabled: true
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'aws.api.${AWS::Region}.s3files'
+      VpcId: !Ref VpcId
+      SecurityGroupIds:
+        - !Ref InterfaceEndpointSecurityGroupId
+
+  # --------------------------------------------------
+  # KMS Interface Endpoint
+  # --------------------------------------------------
+
+  KMSEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      SubnetIds:
+        - !Ref WorkspaceSubnetId
       PrivateDnsEnabled: true
       VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.kms'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
       SecurityGroupIds:
-        - !Ref InterfaceEndpointSecurityGroup
+        - !Ref InterfaceEndpointSecurityGroupId
+
+  # --------------------------------------------------
+  # STS Interface Endpoint
+  # --------------------------------------------------
 
   STSEndpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
-    Condition: isTREEnabled
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       SubnetIds:
-        - !Ref PrivateWorkspaceSubnet
-      VpcEndpointType: Interface
+        - !Ref WorkspaceSubnetId
       PrivateDnsEnabled: true
+      VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sts'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
       SecurityGroupIds:
-        - !Ref InterfaceEndpointSecurityGroup
+        - !Ref InterfaceEndpointSecurityGroupId
+
+  # --------------------------------------------------
+  # EC2 Interface Endpoint
+  # --------------------------------------------------
 
   EC2Endpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
-    Condition: isTREEnabled
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       SubnetIds:
-        - !Ref PrivateWorkspaceSubnet
-      VpcEndpointType: Interface
+        - !Ref WorkspaceSubnetId
       PrivateDnsEnabled: true
+      VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ec2'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
       SecurityGroupIds:
-        - !Ref InterfaceEndpointSecurityGroup
+        - !Ref InterfaceEndpointSecurityGroupId
 
-  CfnEndpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
-    Condition: isTREEnabled
+  # --------------------------------------------------
+  # CloudFormation Interface Endpoint
+  # --------------------------------------------------
+
+  CloudFormationEndpoint:
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       SubnetIds:
-        - !Ref PrivateWorkspaceSubnet
-      VpcEndpointType: Interface
+        - !Ref WorkspaceSubnetId
       PrivateDnsEnabled: true
+      VpcEndpointType: Interface
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.cloudformation'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
       SecurityGroupIds:
-        - !Ref InterfaceEndpointSecurityGroup
+        - !Ref InterfaceEndpointSecurityGroupId
 
-  WorkspaceSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Condition: isTREEnabled
-    Properties:
-      GroupDescription: 'Security Group for TRE instances to connect with environments, and for environments to connect with interface endpoints'
-      GroupName: 'Workspace-SG'
-      VpcId: !Ref VPC
-
-  WorkspaceSecurityGroupIngress:
-    Type: AWS::EC2::SecurityGroupIngress
-    Condition: isTREEnabled
-    Properties:
-      GroupId: !Ref WorkspaceSecurityGroup
-      SourceSecurityGroupId: !Ref EntryPointSecurityGroup
-      Description: 'Allow internet ingress to environments'
-      IpProtocol: '-1'
-
-  WorkspaceSecurityGroupEgress:
-    Type: AWS::EC2::SecurityGroupEgress
-    Condition: isTREEnabled
-    Properties:
-      GroupId: !Ref WorkspaceSecurityGroup
-      DestinationSecurityGroupId: !Ref InterfaceEndpointSecurityGroup
-      Description: 'Allow Interface Endpoint egress from environments'
-      IpProtocol: '-1'
-
-  InterfaceEndpointSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Condition: isTREEnabled
-    Properties:
-      GroupDescription: 'Security Group for interface endpoints'
-      GroupName: 'Interface-Endpoint-SG'
-      VpcId: !Ref VPC
-
-  InterfaceEndpointSecurityGroupIngress:
-    Type: AWS::EC2::SecurityGroupIngress
-    Condition: isTREEnabled
-    Properties:
-      GroupId: !Ref InterfaceEndpointSecurityGroup
-      SourceSecurityGroupId: !Ref WorkspaceSecurityGroup
-      Description: 'Allow environment ingress from interface endpoints'
-      IpProtocol: '-1'
+  # --------------------------------------------------
+  # SSM Interface Endpoint
+  # --------------------------------------------------
 
   SSMEndpoint:
-    Type: 'AWS::EC2::VPCEndpoint'
+    Type: AWS::EC2::VPCEndpoint
     Properties:
       SubnetIds:
-        - !Ref PrivateWorkspaceSubnet
+        - !Ref WorkspaceSubnetId
       VpcEndpointType: Interface
       PrivateDnsEnabled: true
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ssm'
-      VpcId: !Ref VPC
+      VpcId: !Ref VpcId
       SecurityGroupIds:
-        - !Ref InterfaceEndpointSecurityGroup
+        - !Ref InterfaceEndpointSecurityGroupId
 
-  # Creating entry point security group which will allow secure traffic from outside
-  EntryPointSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Condition: isTREEnabled
+  # --------------------------------------------------
+  # SSM Messages Interface Endpoint
+  # --------------------------------------------------
+
+  SSMMessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
     Properties:
-      GroupDescription: 'RG Entry Point Security Group'
-      GroupName: 'EntryPointSecurityGroup'
-      VpcId: !Ref VPC
-      SecurityGroupEgress:
-        - CidrIp: 127.0.0.1/32
-          IpProtocol: '-1'
-        - DestinationSecurityGroupId: !Ref WorkspaceSecurityGroup
-          IpProtocol: '-1'
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: '443'
-          ToPort: '443'
-          CidrIp: '0.0.0.0/0'
+      SubnetIds:
+        - !Ref WorkspaceSubnetId
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ssmmessages'
+      VpcId: !Ref VpcId
+      SecurityGroupIds:
+        - !Ref InterfaceEndpointSecurityGroupId
 
+  # --------------------------------------------------
+  # EC2 Messages Interface Endpoint
+  # --------------------------------------------------
+
+  EC2MessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      SubnetIds:
+        - !Ref WorkspaceSubnetId
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ec2messages'
+      VpcId: !Ref VpcId
+      SecurityGroupIds:
+        - !Ref InterfaceEndpointSecurityGroupId
 
 Outputs:
-  VPC:
-    Description: VPC ID
-    Value: !Ref VPC
 
-  VpcPublicSubnet1:
-    Description: A reference to the public subnet in the 1st Availability Zone
-    Value: !Ref PublicSubnet1
-  
-  VpcPublicSubnet2:
-    Description: A reference to the public subnet in the 2nd Availability Zone
-    Value: !Ref PublicSubnet2
+  S3TREEndpointId:
+    Description: S3 gateway endpoint associated with the private TRE route table.
+    Value: !Ref S3TREEndpoint
 
-  EncryptionKeyArn:
-    Description: KMS Encryption Key Arn
-    Value: !GetAtt [EncryptionKey, Arn]
-
-  PublicRouteTableId:
-    Description: The public route table assigned to the workspace VPC
-    Value: !Ref PublicRouteTable
-
-  S3NonTREVPCE:
-    Description: S3 interface endpoint
+  S3NonTREEndpointId:
+    Description: S3 gateway endpoint associated with the non-TRE/public route table.
     Value: !Ref S3NonTREEndpoint
-    Export:
-      Name: !Join [ '', [ Ref: Namespace, '-S3NonTREVPCE' ] ]
 
-  #------------TRE Output Below-------
+  S3FilesEndpointId:
+    Description: S3 Files interface endpoint ID for IngressStore mounts.
+    Value: !Ref S3FilesEndpoint
 
-  PrivateWorkspaceSubnet:
-    Description: Workspace subnet
-    Condition: isTREEnabled
-    Value: !Ref PrivateWorkspaceSubnet
+  KMSEndpointId:
+    Description: KMS interface endpoint ID.
+    Value: !Ref KMSEndpoint
 
-  EntryPointSecurityGroup:
-    Description: Entry Point Security Group
-    Condition: isTREEnabled
-    Value: !Ref EntryPointSecurityGroup
-    Export:
-      Name: !Join ['', [Ref: Namespace, '-RgEntryPointSG']]
+  STSEndpointId:
+    Description: STS interface endpoint ID.
+    Value: !Ref STSEndpoint
 
-  InterfaceEndpointSG:
-    Description: Security group of Interface endpoints
-    Condition: isTREEnabled
-    Value: !Ref InterfaceEndpointSecurityGroup
-    Export:
-      Name: !Join ['', [Ref: Namespace, '-InterfaceEndpointSG']]
+  EC2EndpointId:
+    Description: EC2 interface endpoint ID.
+    Value: !Ref EC2Endpoint
 
-  WorkspaceSG:
-    Description: Security Group for TRE instances to connect with environments, and for environments to connect with interface endpoints
-    Condition: isTREEnabled
-    Value: !Ref WorkspaceSecurityGroup
-    Export:
-      Name: !Join ['', [Ref: Namespace, '-WorkspaceSG']]
+  CloudFormationEndpointId:
+    Description: CloudFormation interface endpoint ID.
+    Value: !Ref CloudFormationEndpoint
 
-  S3TREVPCE:
-    Description: S3 interface endpoint
-    Condition: isTREEnabled
-    Value: !Ref S3Endpoint
-    Export:
-      Name: !Join [ '', [ Ref: Namespace, '-S3TREVPCE' ] ]
+  SSMEndpointId:
+    Description: SSM interface endpoint ID.
+    Value: !Ref SSMEndpoint
+
+  SSMMessagesEndpointId:
+    Description: SSM Messages interface endpoint ID.
+    Value: !Ref SSMMessagesEndpoint
+
+  EC2MessagesEndpointId:
+    Description: EC2 Messages interface endpoint ID.
+    Value: !Ref EC2MessagesEndpoint
+
+  BootstrapBucketName:
+    Description: Bootstrap bucket name, supplied at deploy time.
+    Value: !Ref BootstrapBucketName
